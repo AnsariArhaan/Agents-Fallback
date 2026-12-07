@@ -1,0 +1,7 @@
+*_keys.txt
+*_state.json
+state.json
+*.log
+.env
+*_body.json
+body.json
