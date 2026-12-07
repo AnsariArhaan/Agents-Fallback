@@ -102,14 +102,14 @@ function Invoke-GeminiApi {
 
 function Invoke-ChatCompletionsApi {
   # OpenAI-compatible endpoint: covers Nvidia NIM and OpenRouter.
-  param([string]$ApiKey, [string]$BaseUrl, [string]$Model, [string]$Prompt, [int]$MaxTokens = 8192)
+  param([string]$ApiKey, [string]$BaseUrl, [string]$Model, [string]$Prompt, [int]$MaxTokens = 8192, [int]$TimeoutSec = 90)
   $headers = @{ Authorization = "Bearer $ApiKey" }
   $body = @{
     model = $Model
     messages = @(@{ role = 'user'; content = $Prompt })
     max_tokens = $MaxTokens
   } | ConvertTo-Json -Depth 8
-  $resp = Invoke-RestMethod -Uri "$BaseUrl/chat/completions" -Method Post -Body $body -Headers $headers -ContentType 'application/json' -TimeoutSec 90 -ErrorAction Stop
+  $resp = Invoke-RestMethod -Uri "$BaseUrl/chat/completions" -Method Post -Body $body -Headers $headers -ContentType 'application/json' -TimeoutSec $TimeoutSec -ErrorAction Stop
   return $resp.choices[0].message.content
 }
 

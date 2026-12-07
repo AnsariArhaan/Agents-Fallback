@@ -2,7 +2,7 @@
 
 One command, many backends. Give it a prompt and it tries, in order:
 
-**Codex CLI (multiple logged-in accounts) → Gemini API keys → Nvidia NIM keys → OpenRouter keys**
+**Codex CLI (multiple logged-in accounts) → Gemini API keys → Nvidia NIM keys → OpenRouter keys → Jimmy (free endpoint, last resort)**
 
 and prints the first real answer on stdout. If an account or key is rate-limited,
 out of quota, or unauthorized, it moves to the next one automatically.

@@ -230,6 +230,30 @@ Test-Case 'chain: everything down -> exit 1 with per-provider errors' {
   Assert (($out | Out-String) -match 'codex' -and ($out | Out-String) -match 'gemini') 'both provider errors reported'
 }
 
+Test-Case 'jimmy: restored endpoint/model/token match the original, enabled, last in chain' {
+  $cfg = Get-FallbackConfig -ConfigPath (Join-Path $RepoRoot 'fallback.config.json')
+  Assert ($cfg.jimmy.enabled) 'enabled'
+  Assert ($cfg.jimmy.baseUrl -eq 'https://jimmy.aikit.club/v1') 'url'
+  Assert ($cfg.jimmy.model -eq 'llama3.1-8B') 'model'
+  Assert ($cfg.jimmy.apiKey -eq 'tarun-fallback') 'token'
+  Assert ($cfg.providerOrder[-1] -eq 'jimmy') 'last in chain'
+}
+
+Test-Case 'chain: codex down -> jimmy answers via Bearer header (mock server)' {
+  Reset-State; Remove-Item $script:ReqLog -ErrorAction SilentlyContinue
+  $root = New-Accounts 1
+  New-Item -ItemType File -Path (Join-Path $root 'acct1/fail_limit') -Force | Out-Null
+  $cfg = Get-Content (Join-Path $Work 'fallback.config.json') -Raw | ConvertFrom-Json
+  $cfg.codex.accountsRoot = $root; $cfg.codex.accounts = @('acct1'); $cfg.codex.args = @()
+  $cfg.providerOrder = @('codex','jimmy')
+  $cfg.jimmy.baseUrl = "http://127.0.0.1:$Port/v1"; $cfg.jimmy.apiKey = 'good'
+  Set-Content (Join-Path $Work 'fallback.config.json') ($cfg | ConvertTo-Json -Depth 8)
+  $out = & pwsh -NoProfile -File (Join-Path $Work 'agent-fallback.ps1') 'hello' 2>$null
+  Assert ($LASTEXITCODE -eq 0) 'exit 0'
+  Assert (($out | Out-String) -match 'chat-answer') "jimmy answered: $out"
+  Assert ((Get-Content $script:ReqLog -Raw) -match 'auth=Bearer good') 'bearer header used'
+}
+
 # --- Syntax check every shipped script ------------------------------------------
 Test-Case 'all .ps1/.psm1 files parse without syntax errors' {
   $files = Get-ChildItem $RepoRoot -Recurse -Include *.ps1,*.psm1 | Where-Object { $_.FullName -notlike '*tests*' }

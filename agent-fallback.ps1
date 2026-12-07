@@ -3,7 +3,7 @@
 #   pwsh ./agent-fallback.ps1 "your prompt"
 #   pwsh ./agent-fallback.ps1 -ConfigPath ./fallback.config.json "your prompt"
 # Tries providers in the order from fallback.config.json (default:
-# Codex -> Gemini -> Nvidia -> OpenRouter). Prints the answer on stdout.
+# Codex -> Gemini -> Nvidia -> OpenRouter -> Jimmy). Prints the answer on stdout.
 # Exit code 0 = a provider answered. 1 = everything failed (see fallback.log).
 param(
   [Parameter(Position=0, Mandatory=$true, ValueFromRemainingArguments=$true)][string[]]$PromptParts,
@@ -25,6 +25,7 @@ $map = @{
   gemini     = 'Invoke-GeminiFallback'
   nvidia     = 'Invoke-NvidiaFallback'
   openrouter = 'Invoke-OpenRouterFallback'
+  jimmy      = 'Invoke-JimmyFallback'
 }
 $errors = @()
 foreach ($name in @($cfg.providerOrder)) {
