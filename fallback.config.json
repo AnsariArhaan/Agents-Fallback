@@ -1,0 +1,43 @@
+{
+  "providerOrder": [
+    "codex",
+    "gemini",
+    "nvidia",
+    "openrouter"
+  ],
+  "logFile": "fallback.log",
+  "codex": {
+    "enabled": true,
+    "accountsRoot": "~/.codex_accounts",
+    "accounts": [
+      "acct1",
+      "acct2",
+      "acct3",
+      "acct4"
+    ],
+    "args": [
+      "--skip-git-repo-check"
+    ]
+  },
+  "gemini": {
+    "enabled": true,
+    "model": "gemini-2.5-flash",
+    "keysFile": "gemini_keys.txt",
+    "maxOutputTokens": 8192,
+    "baseUrl": "https://generativelanguage.googleapis.com/v1beta"
+  },
+  "nvidia": {
+    "enabled": false,
+    "baseUrl": "https://integrate.api.nvidia.com/v1",
+    "model": "nvidia/llama-3.1-nemotron-70b-instruct",
+    "keysFile": "nvidia_keys.txt",
+    "maxTokens": 8192
+  },
+  "openrouter": {
+    "enabled": false,
+    "baseUrl": "https://openrouter.ai/api/v1",
+    "model": "openrouter/free",
+    "keysFile": "openrouter_keys.txt",
+    "maxTokens": 8192
+  }
+}
