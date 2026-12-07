@@ -7,35 +7,91 @@ One command, many backends. Give it a prompt and it tries, in order:
 and prints the first real answer on stdout. If an account or key is rate-limited,
 out of quota, or unauthorized, it moves to the next one automatically.
 
-## Requirements
+## Quick start (Windows)
 
-- Windows with PowerShell 5.1+ **or** any OS with PowerShell 7 (`pwsh`)
-- [Codex CLI](https://www.npmjs.com/package/@openai/codex) (`npm i -g @openai/codex`) - **required**
-- API keys for Gemini / Nvidia / OpenRouter - **optional**
+1. Install [Node.js](https://nodejs.org), then the Codex CLI, and open a **new** PowerShell window:
 
-## Install
+   ```powershell
+   npm i -g @openai/codex
+   ```
 
-```powershell
-git clone https://github.com/AnsariArhaan/Agents-Fallback.git
-cd Agents-Fallback
-pwsh ./install.ps1
+2. One-line install (needs `git`; clones into `~\Agents-Fallback` and starts the setup):
+
+   ```powershell
+   irm https://raw.githubusercontent.com/AnsariArhaan/Agents-Fallback/main/bootstrap.ps1 | iex
+   ```
+
+   Prefer not to pipe a script into `iex`? Do the same by hand:
+
+   ```powershell
+   git clone https://github.com/AnsariArhaan/Agents-Fallback.git
+   cd Agents-Fallback
+   powershell -ExecutionPolicy Bypass -File .\install.ps1
+   ```
+
+   The installer creates `~\.codex_accounts\acct1..4` and runs `codex login` once per
+   account (a browser opens). **Use a different ChatGPT account for each one**; the same
+   account twice adds no quota. Only have 2 accounts? `install.ps1 -Accounts 2`
+   (or `$env:AF_ACCOUNTS = "2"` before the one-liner). Accounts that are already logged
+   in are skipped, so you can re-run it safely.
+
+3. Check that every provider works:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\doctor.ps1
+   ```
+
+4. Use it:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\agent-fallback.ps1 "say hello"
+   ```
+
+Works in Windows PowerShell 5.1 and PowerShell 7 (`pwsh`). Linux/macOS work with `pwsh` 7
+and the `codex` CLI but are less tested. Using an AI agent (Antigravity, Codex, Claude)?
+Tell it: "read AGENTS.md in this repo and set it up."
+
+## Check your setup: `doctor.ps1`
+
+Sends one tiny prompt to **each provider separately** (every Codex account, every API key,
+and Jimmy) and prints a line per item. Keys are never printed; they show as `key 1`, `key 2`.
+
+```
+[PASS] codex acct1 - 6.2s
+[FAIL] codex acct2 - not logged in, or the login expired. Run install.ps1 again, ...
+[SKIP] gemini - enabled but no keys in gemini_keys.txt
+[PASS] jimmy - 0.5s
 ```
 
-`install.ps1` creates `~/.codex_accounts/acct1..4`, opens `codex login` once per
-account (log in with a different account each time), and creates the empty key
-files. Using an AI agent (Antigravity, Codex, Claude)? Just tell it:
-"read AGENTS.md in this repo and set it up."
+`-Only codex|gemini|nvidia|openrouter|jimmy` tests one provider. Exit code 0 means nothing
+failed and at least one provider passed. Each run uses one small request per account/key.
 
 ## Use
 
 ```powershell
-pwsh ./agent-fallback.ps1 "write a python function that reverses a string"
+powershell -ExecutionPolicy Bypass -File .\agent-fallback.ps1 "write a python function that reverses a string"
 ```
 
-Exit code `0` = an answer on stdout. Exit code `1` = everything failed; see `fallback.log`.
+Exit code `0` = an answer on stdout. Exit code `1` = everything failed (readable reasons are
+printed; raw details are in `fallback.log`).
 
 Single provider only: `codex-fallback.ps1`, `gemini-fallback.ps1`,
 `nvidia-fallback.ps1`, `openrouter-fallback.ps1` (same arguments).
+
+Codex always runs in a neutral temp folder (`codex.workDir` in the config overrides it), so it
+never picks up an `AGENTS.md` or other project files from the folder you call the wrapper from.
+Output is forced to UTF-8, so Windows PowerShell 5.1 does not garble characters like `'`.
+
+## Troubleshooting
+
+| You see | Fix |
+| --- | --- |
+| `codex CLI not found` | `npm i -g @openai/codex`, then open a new PowerShell window |
+| `not logged in, or the login expired` | run `install.ps1` again (it only asks for accounts that need it) |
+| `API key rejected` | replace the key in the named `*_keys.txt` file |
+| `rate limit or quota used up` | wait, or add another account/key; the chain moves on by itself |
+| `model or URL not found` | fix `model` / `baseUrl` for that provider in `fallback.config.json` |
+| `running scripts is disabled` | start scripts with `powershell -ExecutionPolicy Bypass -File ...` |
 
 ## Configure (`fallback.config.json`)
 
@@ -78,9 +134,10 @@ pwsh ./tests/run-tests.ps1
 ```
 
 Runs fully offline with a mocked `codex` CLI and mocked HTTP: rotation, fail-fast
-behavior, state files, config loading, and the end-to-end chain.
+behavior, state files, config loading, the end-to-end chain, the neutral working
+directory, UTF-8 handling, readable errors and `doctor.ps1`.
 
 ## Notes
 
-- Built and tested on Windows PowerShell; Linux/macOS + pwsh 7 works but is less tested.
+- Built for Windows PowerShell; Linux/macOS + pwsh 7 works but is less tested.
 - Logs and state never contain your API keys.

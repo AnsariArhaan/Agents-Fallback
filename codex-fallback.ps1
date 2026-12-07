@@ -8,6 +8,7 @@ param(
 $Prompt = $PromptParts -join ' '
 Import-Module (Join-Path $PSScriptRoot 'lib/FallbackCommon.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'lib/FallbackProviders.psm1') -Force
+Initialize-FallbackEncoding
 try { $cfg = Get-FallbackConfig -ConfigPath $ConfigPath } catch { Write-Error $_.Exception.Message; exit 1 }
 $cfg | Add-Member -NotePropertyName prompt -NotePropertyValue $Prompt -Force
 $r = Invoke-CodexFallback $cfg

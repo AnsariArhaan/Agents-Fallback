@@ -17,11 +17,13 @@ function Invoke-CodexFallback {
   $order = @()
   for ($i = $start; $i -lt $accounts.Count; $i++) { $order += $i }
   for ($i = 0; $i -lt $start; $i++) { $order += $i }
+  $workDir = $null
+  if ($Cfg.codex.workDir) { $workDir = Resolve-FallbackPath $Cfg.codex.workDir }
   $lastErr = ''
   foreach ($idx in $order) {
     $acct = $accounts[$idx]
     Write-FallbackLog $log "codex: trying $($Cfg.codex.accounts[$idx])"
-    $r = Invoke-CodexExec -AccountDir $acct -Prompt $Cfg.prompt -ExtraArgs @($Cfg.codex.args)
+    $r = Invoke-CodexExec -AccountDir $acct -Prompt $Cfg.prompt -ExtraArgs @($Cfg.codex.args) -WorkDir $workDir
     if ($r.ExitCode -eq 0) {
       Save-RotationState $stateFile $idx 'codex'
       Write-FallbackLog $log "codex: $($Cfg.codex.accounts[$idx]) OK"
@@ -32,10 +34,12 @@ function Invoke-CodexFallback {
     $rotatable = Test-RotatableError -StatusCode $null -ErrorText $r.StdErr
     if (-not $rotatable) {
       # Request/setup problem: burning the other accounts would not help.
-      return @{ Ok=$false; Text=''; Error="codex: $lastErr"; Provider='codex' }
+      $why = Get-FriendlyError -Provider 'codex' -StatusCode $null -ErrorText $lastErr
+      return @{ Ok=$false; Text=''; Error="codex ($($Cfg.codex.accounts[$idx])): $why"; Provider='codex' }
     }
   }
-  return @{ Ok=$false; Text=''; Error="codex: all accounts exhausted. Last: $lastErr"; Provider='codex' }
+  $why = Get-FriendlyError -Provider 'codex' -StatusCode $null -ErrorText $lastErr
+  return @{ Ok=$false; Text=''; Error="codex: all accounts exhausted. Last: $why"; Provider='codex' }
 }
 
 function Invoke-KeyRotatingProvider {
@@ -66,14 +70,18 @@ function Invoke-KeyRotatingProvider {
       $status = Get-HttpStatusCode $_
       $msg = $_.Exception.Message
       $lastErr = $msg
+      $msg = Hide-Secrets $msg $keys
+      $lastErr = $msg
       Write-FallbackLog $log "${Name}: key $($idx+1) failed ($status): $msg"
       $rotatable = Test-RotatableError -StatusCode $status -ErrorText $msg
       if (-not $rotatable) {
-        return @{ Ok=$false; Text=''; Error="${Name}: $msg"; Provider=$Name }
+        $why = Get-FriendlyError -Provider $Name -StatusCode $status -ErrorText $msg -KeysFile $p.keysFile
+        return @{ Ok=$false; Text=''; Error="${Name} (key $($idx+1)): $why"; Provider=$Name }
       }
     }
   }
-  return @{ Ok=$false; Text=''; Error="${Name}: all keys exhausted. Last: $lastErr"; Provider=$Name }
+  $why = Get-FriendlyError -Provider $Name -StatusCode $status -ErrorText $lastErr -KeysFile $p.keysFile
+  return @{ Ok=$false; Text=''; Error="${Name}: all $($keys.Count) key(s) exhausted. Last: $why"; Provider=$Name }
 }
 
 function Invoke-JimmyFallback {
@@ -91,7 +99,8 @@ function Invoke-JimmyFallback {
     return @{ Ok=$true; Text=$text; Error=''; Provider='jimmy' }
   } catch {
     Write-FallbackLog $log "jimmy: failed: $($_.Exception.Message)"
-    return @{ Ok=$false; Text=''; Error="jimmy: $($_.Exception.Message)"; Provider='jimmy' }
+    $why = Get-FriendlyError -Provider 'jimmy' -StatusCode (Get-HttpStatusCode $_) -ErrorText $_.Exception.Message
+    return @{ Ok=$false; Text=''; Error="jimmy: $why"; Provider='jimmy' }
   }
 }
 

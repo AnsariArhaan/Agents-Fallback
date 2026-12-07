@@ -12,6 +12,7 @@ param(
 $Prompt = $PromptParts -join ' '
 Import-Module (Join-Path $PSScriptRoot 'lib/FallbackCommon.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'lib/FallbackProviders.psm1') -Force
+Initialize-FallbackEncoding
 try {
   $cfg = Get-FallbackConfig -ConfigPath $ConfigPath
 } catch {

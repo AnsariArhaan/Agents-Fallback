@@ -113,11 +113,78 @@ function Invoke-ChatCompletionsApi {
   return $resp.choices[0].message.content
 }
 
+function Initialize-FallbackEncoding {
+  # Windows PowerShell 5.1 decodes native-command output with the OEM code page,
+  # which turns UTF-8 text from codex into mojibake (couldn't -> couldnGGGt).
+  # Force UTF-8 for console output and piped native output. Also enables TLS 1.2,
+  # which 5.1 does not always negotiate by default. Safe to call repeatedly.
+  try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+  try {
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [Console]::OutputEncoding = $utf8
+    $global:OutputEncoding = $utf8
+  } catch { }
+}
+
+function Get-DefaultCodexWorkDir {
+  return (Join-Path ([IO.Path]::GetTempPath()) 'agents-fallback-workdir')
+}
+
+function Hide-Secrets {
+  # Replaces every known secret value in a string with ***. Never log or print
+  # text that has not been through this when keys could be inside it.
+  param([string]$Text, [string[]]$Secrets)
+  if (-not $Text) { return '' }
+  foreach ($s in @($Secrets)) {
+    if ($s -and $s.Length -ge 4) { $Text = $Text.Replace($s, '***') }
+  }
+  return $Text
+}
+
+function Get-FriendlyError {
+  # Turns a raw provider failure into one readable line with the fix.
+  param([string]$Provider, [Nullable[int]]$StatusCode, [string]$ErrorText, [string]$KeysFile)
+  $t = ''
+  if ($ErrorText) { $t = $ErrorText }
+  if ($Provider -eq 'codex' -and $t -match 'not recognized|CommandNotFound|command not found|cannot find the file|No such file or directory') {
+    return 'codex CLI not found. Install it with: npm i -g @openai/codex (then open a new PowerShell window).'
+  }
+  $isAuth = ($StatusCode -in @(401, 403)) -or ($t -match 'invalid api key|API_KEY_INVALID|PERMISSION_DENIED|unauthorized|authentication|invalid_grant|token expired|refresh token|not logged in|log ?in|sign in|auth\.json')
+  $isRate = ($StatusCode -eq 429) -or ($t -match 'rate limit|too many requests|usage limit|limit reached|quota|RESOURCE_EXHAUSTED|billing|insufficient|credit')
+  if ($isRate -and -not $isAuth) {
+    return 'rate limit or quota used up. Wait and retry, or add another account/key.'
+  }
+  if ($isAuth) {
+    if ($Provider -eq 'codex') { return 'not logged in, or the login expired. Run install.ps1 again, or: $env:CODEX_HOME="<account folder>"; codex login' }
+    if ($Provider -eq 'jimmy') { return 'the free endpoint rejected its token. It may be down or changed; Jimmy is only a last resort.' }
+    $where = 'its keys file'
+    if ($KeysFile) { $where = $KeysFile }
+    return "API key rejected (wrong, revoked, or for another provider). Replace it in $where."
+  }
+  if ($StatusCode -eq 404 -or $t -match 'model.*(not found|does not exist|not supported)|\(404\)') {
+    return 'model or URL not found. Check "model" and "baseUrl" for this provider in fallback.config.json.'
+  }
+  if ($t -match 'timed out|timeout|unable to connect|could not be resolved|name resolution|no such host|network|actively refused|connection') {
+    return 'network problem or the provider is unreachable. Check your internet and retry.'
+  }
+  $short = $t.Trim()
+  if ($short.Length -gt 240) { $short = $short.Substring(0, 240) + '...' }
+  if (-not $short) { $short = 'unknown error (see fallback.log)' }
+  return $short
+}
+
 function Invoke-CodexExec {
   # Runs the codex CLI for one account. Returns an object; caller decides rotation
   # from ExitCode + StdErr ONLY (never by regexing the normal answer text).
-  param([string]$AccountDir, [string]$Prompt, [string[]]$ExtraArgs)
+  # Runs inside a NEUTRAL working directory, never the repo: codex reads AGENTS.md
+  # from its cwd, and this repo's AGENTS.md is setup instructions, which made
+  # codex answer "setup check" instead of the prompt.
+  param([string]$AccountDir, [string]$Prompt, [string[]]$ExtraArgs, [string]$WorkDir)
+  if (-not $WorkDir) { $WorkDir = Get-DefaultCodexWorkDir }
+  if (-not (Test-Path $WorkDir)) { New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null }
+  Initialize-FallbackEncoding
   $env:CODEX_HOME = $AccountDir
+  Push-Location $WorkDir
   try {
     $argList = @('exec') + @($ExtraArgs) + @($Prompt)
     $tmpErr = [IO.Path]::GetTempFileName()
@@ -125,11 +192,14 @@ function Invoke-CodexExec {
       $stdoutText = & codex @argList 2>$tmpErr | Out-String
       $code = $LASTEXITCODE
       $stderrText = (Get-Content $tmpErr -Raw)
+    } catch {
+      return @{ ExitCode = 127; StdOut = ''; StdErr = $_.Exception.Message }
     } finally {
       Remove-Item $tmpErr -ErrorAction SilentlyContinue
     }
     return @{ ExitCode = $code; StdOut = $stdoutText; StdErr = $stderrText }
   } finally {
+    Pop-Location
     $env:CODEX_HOME = $null
   }
 }
