@@ -16,6 +16,7 @@ New-Item -ItemType Directory -Path $Work | Out-Null
 Copy-Item (Join-Path $RepoRoot 'lib') -Destination $Work -Recurse
 Copy-Item (Join-Path $RepoRoot '*.ps1') -Destination $Work
 Copy-Item (Join-Path $RepoRoot 'fallback.config.json') -Destination $Work
+Copy-Item (Join-Path $RepoRoot 'AGENTS.md') -Destination $Work
 Write-Host "test sandbox: $Work"
 
 # --- Fake codex CLI ----------------------------------------------------------
@@ -26,6 +27,7 @@ $mockSh = @'
 if [ -f "$CODEX_HOME/fail_limit" ]; then echo "Error: 429 rate limit exceeded for this account" >&2; exit 1; fi
 if [ -f "$CODEX_HOME/fail_fatal" ]; then echo "Error: unexpected argument --bogus" >&2; exit 2; fi
 last="${@: -1}"
+if [ -f "$CODEX_HOME/print_cwd" ]; then echo "cwd=$(pwd)"; if [ -f ./AGENTS.md ]; then echo "agents-md-visible"; fi; exit 0; fi
 if [ -f "$CODEX_HOME/mention_limit" ]; then echo "codex-ok acct=$(basename "$CODEX_HOME") note: this answer mentions rate limit in prose"; exit 0; fi
 echo "codex-ok acct=$(basename "$CODEX_HOME") prompt=$last"
 '@
@@ -33,6 +35,7 @@ $mockPs1 = @'
 $home_dir = $env:CODEX_HOME
 if (Test-Path (Join-Path $home_dir 'fail_limit')) { [Console]::Error.WriteLine('Error: 429 rate limit exceeded for this account'); exit 1 }
 if (Test-Path (Join-Path $home_dir 'fail_fatal')) { [Console]::Error.WriteLine('Error: unexpected argument --bogus'); exit 2 }
+if (Test-Path (Join-Path $home_dir 'print_cwd')) { Write-Output "cwd=$((Get-Location).Path)"; if (Test-Path './AGENTS.md') { Write-Output 'agents-md-visible' }; exit 0 }
 if (Test-Path (Join-Path $home_dir 'mention_limit')) { Write-Output "codex-ok acct=$(Split-Path -Leaf $home_dir) note: this answer mentions rate limit in prose"; exit 0 }
 Write-Output "codex-ok acct=$(Split-Path -Leaf $home_dir) prompt=$($args[-1])"
 '@
@@ -252,6 +255,112 @@ Test-Case 'chain: codex down -> jimmy answers via Bearer header (mock server)' {
   Assert ($LASTEXITCODE -eq 0) 'exit 0'
   Assert (($out | Out-String) -match 'chat-answer') "jimmy answered: $out"
   Assert ((Get-Content $script:ReqLog -Raw) -match 'auth=Bearer good') 'bearer header used'
+}
+
+
+# --- Neutral cwd: codex must NOT run inside the repo (it would read AGENTS.md) -----
+Test-Case 'codex: runs in a neutral working dir, never the repo (AGENTS.md not visible)' {
+  Reset-State
+  $root = New-Accounts 1
+  New-Item -ItemType File -Path (Join-Path $root 'acct1/print_cwd') -Force | Out-Null
+  $neutral = Join-Path $Work 'neutral-dir'
+  Set-TestConfig @{ codex = @{ enabled=$true; accountsRoot=$root; accounts=@('acct1'); args=@(); workDir=$neutral } }
+  Assert (Test-Path (Join-Path $Work 'AGENTS.md')) 'sandbox has an AGENTS.md next to the scripts'
+  Push-Location $Work
+  try { $out = (& pwsh -NoProfile -File (Join-Path $Work 'codex-fallback.ps1') 'hello' 2>$null | Out-String) } finally { Pop-Location }
+  Assert ($LASTEXITCODE -eq 0) "exit 0: $out"
+  Assert ($out -match 'cwd=') "mock reported cwd: $out"
+  Assert ($out -match [regex]::Escape('neutral-dir')) "ran in configured neutral dir: $out"
+  Assert ($out -notmatch 'agents-md-visible') "AGENTS.md must not be visible to codex: $out"
+}
+
+Test-Case 'codex: default neutral dir (no workDir in config) is also not the repo' {
+  Reset-State
+  $root = New-Accounts 1
+  New-Item -ItemType File -Path (Join-Path $root 'acct1/print_cwd') -Force | Out-Null
+  Set-TestConfig @{ codex = @{ enabled=$true; accountsRoot=$root; accounts=@('acct1'); args=@() } }
+  Push-Location $Work
+  try { $out = (& pwsh -NoProfile -File (Join-Path $Work 'codex-fallback.ps1') 'hello' 2>$null | Out-String) } finally { Pop-Location }
+  Assert ($out -match 'agents-fallback-workdir') "default workdir used: $out"
+  Assert ($out -notmatch 'agents-md-visible') 'AGENTS.md not visible'
+}
+
+# --- UTF-8 + friendly errors + secrets -------------------------------------------
+Test-Case 'encoding: Initialize-FallbackEncoding sets UTF-8 and never throws' {
+  Initialize-FallbackEncoding
+  Assert ($global:OutputEncoding.WebName -eq 'utf-8') "OutputEncoding is $($global:OutputEncoding.WebName)"
+}
+
+Test-Case 'encoding: UTF-8 answer from codex survives the wrapper' {
+  Reset-State
+  $root = New-Accounts 1
+  Set-TestConfig @{ codex = @{ enabled=$true; accountsRoot=$root; accounts=@('acct1'); args=@(); workDir=(Join-Path $Work 'neutral-dir') } }
+  $out = & pwsh -NoProfile -File (Join-Path $Work 'codex-fallback.ps1') "couldn't caf$([char]0xE9)" 2>$null
+  Assert ($LASTEXITCODE -eq 0) 'exit 0'
+  Assert (($out | Out-String) -match "couldn't caf$([char]0xE9)") "apostrophe and accent intact: $out"
+}
+
+Test-Case 'friendly errors: login, key, quota, model, network, codex missing' {
+  Assert ((Get-FriendlyError -Provider 'codex' -StatusCode $null -ErrorText 'Error: not logged in') -match 'not logged in') 'codex login'
+  Assert ((Get-FriendlyError -Provider 'gemini' -StatusCode 403 -ErrorText 'x' -KeysFile 'gemini_keys.txt') -match 'gemini_keys.txt') 'key file named'
+  Assert ((Get-FriendlyError -Provider 'nvidia' -StatusCode 429 -ErrorText '') -match 'rate limit') 'quota'
+  Assert ((Get-FriendlyError -Provider 'openrouter' -StatusCode 404 -ErrorText '') -match 'model') 'model'
+  Assert ((Get-FriendlyError -Provider 'jimmy' -StatusCode $null -ErrorText 'The operation has timed out') -match 'network') 'network'
+  Assert ((Get-FriendlyError -Provider 'codex' -StatusCode $null -ErrorText "The term 'codex' is not recognized") -match 'npm i -g') 'codex missing'
+}
+
+Test-Case 'Hide-Secrets scrubs every key from text' {
+  $t = Hide-Secrets 'bad key sk-ABCD1234 and tok-9999 here' @('sk-ABCD1234','tok-9999')
+  Assert ($t -notmatch 'ABCD1234' -and $t -notmatch '9999') "scrubbed: $t"
+}
+
+# --- doctor: each provider tested separately, no keys printed ---------------------
+Test-Case 'doctor codex: per-account PASS/FAIL lines, exit 1 when one account fails' {
+  Reset-State
+  $root = New-Accounts 2
+  New-Item -ItemType File -Path (Join-Path $root 'acct2/fail_limit') -Force | Out-Null
+  Set-TestConfig @{ codex = @{ enabled=$true; accountsRoot=$root; accounts=@('acct1','acct2'); args=@(); workDir=(Join-Path $Work 'neutral-dir') } }
+  $out = (& pwsh -NoProfile -File (Join-Path $Work 'doctor.ps1') -Only codex 2>&1 | Out-String)
+  Assert ($LASTEXITCODE -eq 1) "exit 1, got $LASTEXITCODE"
+  Assert ($out -match '\[PASS\] codex acct1') "acct1 pass: $out"
+  Assert ($out -match '\[FAIL\] codex acct2 - rate limit') "acct2 readable fail: $out"
+}
+
+Test-Case 'doctor codex: all accounts good -> exit 0; missing account folder -> readable FAIL' {
+  Reset-State
+  $root = New-Accounts 1
+  Set-TestConfig @{ codex = @{ enabled=$true; accountsRoot=$root; accounts=@('acct1'); args=@(); workDir=(Join-Path $Work 'neutral-dir') } }
+  $out = (& pwsh -NoProfile -File (Join-Path $Work 'doctor.ps1') -Only codex 2>&1 | Out-String)
+  Assert ($LASTEXITCODE -eq 0) "exit 0: $out"
+  Set-TestConfig @{ codex = @{ enabled=$true; accountsRoot=$root; accounts=@('acct1','acct9'); args=@(); workDir=(Join-Path $Work 'neutral-dir') } }
+  $out = (& pwsh -NoProfile -File (Join-Path $Work 'doctor.ps1') -Only codex 2>&1 | Out-String)
+  Assert ($out -match '\[FAIL\] codex acct9 - folder .* not found. Run install.ps1') "missing folder message: $out"
+}
+
+Test-Case 'doctor gemini: tests each key separately and never prints a key' {
+  Reset-State; Remove-Item $script:ReqLog -ErrorAction SilentlyContinue
+  Enable-TestProvider 'gemini' @('sekret-bad-key','good')
+  $out = (& pwsh -NoProfile -File (Join-Path $Work 'doctor.ps1') -Only gemini 2>&1 | Out-String)
+  Assert ($out -match '\[FAIL\] gemini key 1') "key 1 fails: $out"
+  Assert ($out -match '\[PASS\] gemini key 2') "key 2 passes: $out"
+  Assert ($out -notmatch 'sekret-bad-key') 'bad key not printed'
+  Assert ($out -notmatch '(?m)good\s*$') 'good key not printed'
+}
+
+Test-Case 'doctor nvidia/openrouter/jimmy: SKIP when disabled or no keys, jimmy PASS via mock' {
+  Reset-State; Remove-Item $script:ReqLog -ErrorAction SilentlyContinue
+  $cfg = Get-Content (Join-Path $Work 'fallback.config.json') -Raw | ConvertFrom-Json
+  $cfg.openrouter.enabled = $false
+  $cfg.nvidia.enabled = $true; Remove-Item (Join-Path $Work $cfg.nvidia.keysFile) -ErrorAction SilentlyContinue
+  $cfg.jimmy.enabled = $true; $cfg.jimmy.baseUrl = "http://127.0.0.1:$Port/v1"; $cfg.jimmy.apiKey = 'good'
+  Set-Content (Join-Path $Work 'fallback.config.json') ($cfg | ConvertTo-Json -Depth 8)
+  $o1 = (& pwsh -NoProfile -File (Join-Path $Work 'doctor.ps1') -Only openrouter 2>&1 | Out-String)
+  Assert ($o1 -match '\[SKIP\] openrouter') "openrouter skipped: $o1"
+  $o2 = (& pwsh -NoProfile -File (Join-Path $Work 'doctor.ps1') -Only nvidia 2>&1 | Out-String)
+  Assert ($o2 -match '\[SKIP\] nvidia .*no keys') "nvidia no keys: $o2"
+  $o3 = (& pwsh -NoProfile -File (Join-Path $Work 'doctor.ps1') -Only jimmy 2>&1 | Out-String)
+  Assert ($LASTEXITCODE -eq 0) "jimmy exit 0: $o3"
+  Assert ($o3 -match '\[PASS\] jimmy') "jimmy pass: $o3"
 }
 
 # --- Syntax check every shipped script ------------------------------------------
