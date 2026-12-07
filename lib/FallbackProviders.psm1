@@ -76,6 +76,25 @@ function Invoke-KeyRotatingProvider {
   return @{ Ok=$false; Text=''; Error="${Name}: all keys exhausted. Last: $lastErr"; Provider=$Name }
 }
 
+function Invoke-JimmyFallback {
+  # Free community endpoint (small llama3.1-8B). One static bearer token from the
+  # config, no key rotation. Restored as it was in the original agent-fallback.ps1.
+  param($Cfg)
+  $root = Get-FallbackRoot
+  $log = Join-Path $root $Cfg.logFile
+  $p = $Cfg.jimmy
+  Write-FallbackLog $log "jimmy: trying $($p.model)"
+  try {
+    $text = Invoke-ChatCompletionsApi -ApiKey $p.apiKey -BaseUrl $p.baseUrl -Model $p.model -Prompt $Cfg.prompt -MaxTokens $p.maxTokens -TimeoutSec $p.timeoutSec
+    if (-not $text) { throw 'empty response' }
+    Write-FallbackLog $log 'jimmy: OK'
+    return @{ Ok=$true; Text=$text; Error=''; Provider='jimmy' }
+  } catch {
+    Write-FallbackLog $log "jimmy: failed: $($_.Exception.Message)"
+    return @{ Ok=$false; Text=''; Error="jimmy: $($_.Exception.Message)"; Provider='jimmy' }
+  }
+}
+
 function Invoke-GeminiFallback     { param($Cfg) return Invoke-KeyRotatingProvider -Name 'gemini' -Cfg $Cfg }
 function Invoke-NvidiaFallback     { param($Cfg) return Invoke-KeyRotatingProvider -Name 'nvidia' -Cfg $Cfg }
 function Invoke-OpenRouterFallback { param($Cfg) return Invoke-KeyRotatingProvider -Name 'openrouter' -Cfg $Cfg }
