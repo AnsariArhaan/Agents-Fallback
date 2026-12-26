@@ -23,6 +23,7 @@ $cfg | Add-Member -NotePropertyName prompt -NotePropertyValue $Prompt -Force
 $log = Join-Path (Get-FallbackRoot) $cfg.logFile
 $map = @{
   codex      = 'Invoke-CodexFallback'
+  ag         = 'Invoke-AgFallback'
   gemini     = 'Invoke-GeminiFallback'
   nvidia     = 'Invoke-NvidiaFallback'
   openrouter = 'Invoke-OpenRouterFallback'
@@ -36,6 +37,7 @@ foreach ($name in @($cfg.providerOrder)) {
   Write-FallbackLog $log "chain: trying $name"
   $r = & $map[$name] $cfg
   if ($r.Ok) { Write-Output $r.Text; exit 0 }
+  if ($r.Skipped) { continue }
   $errors += $r.Error
   Write-FallbackLog $log "chain: $name failed - $($r.Error)"
 }

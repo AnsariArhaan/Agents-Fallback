@@ -5,3 +5,5 @@ state.json
 .env
 *_body.json
 body.json
+fallback.config.local.json
+fallback.config.local.json.tmp

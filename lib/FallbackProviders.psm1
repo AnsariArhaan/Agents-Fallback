@@ -4,6 +4,7 @@
 # account-specific failures (Test-RotatableError). Request problems fail fast.
 
 Import-Module (Join-Path $PSScriptRoot 'FallbackCommon.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'FallbackAg.psm1') -Force
 
 function Invoke-CodexFallback {
   param($Cfg)
@@ -102,6 +103,36 @@ function Invoke-JimmyFallback {
     $why = Get-FriendlyError -Provider 'jimmy' -StatusCode (Get-HttpStatusCode $_) -ErrorText $_.Exception.Message
     return @{ Ok=$false; Text=''; Error="jimmy: $why"; Provider='jimmy' }
   }
+}
+
+function Invoke-AgFallback {
+  # Antigravity CLI: one signed-in Google account per machine, no rotation.
+  # Missing CLI or a disabled provider is a SKIP, not a failure, so a stranger
+  # without Antigravity still gets a clean chain.
+  param($Cfg)
+  $root = Get-FallbackRoot
+  $log = Join-Path $root $Cfg.logFile
+  $p = $Cfg.ag
+  if ($null -eq $p -or -not $p.enabled) {
+    Write-FallbackLog $log 'ag: skipped (disabled)'
+    return @{ Ok=$false; Text=''; Error=''; Provider='ag'; Skipped=$true }
+  }
+  $cmd = 'agy'
+  if ($p.command) { $cmd = $p.command }
+  if (-not (Test-AgAvailable $cmd)) {
+    Write-FallbackLog $log 'ag: skipped (agy not installed)'
+    return @{ Ok=$false; Text=''; Error=''; Provider='ag'; Skipped=$true }
+  }
+  Write-FallbackLog $log "ag: trying $cmd"
+  $r = Invoke-AgExec -Prompt $Cfg.prompt -Command $cmd -ExtraArgs @($p.args) -Model $p.model -PrintTimeout $p.printTimeout
+  if ($r.ExitCode -eq 0 -and $r.StdOut -and $r.StdOut.Trim()) {
+    Write-FallbackLog $log 'ag: OK'
+    return @{ Ok=$true; Text=$r.StdOut; Error=''; Provider='ag' }
+  }
+  $raw = ($r.StdErr, $r.StdOut | Where-Object { $_ } | Select-Object -First 1)
+  Write-FallbackLog $log "ag: failed exit=$($r.ExitCode): $raw"
+  $why = Get-FriendlyError -Provider 'ag' -StatusCode $null -ErrorText $raw
+  return @{ Ok=$false; Text=''; Error="ag: $why"; Provider='ag' }
 }
 
 function Invoke-GeminiFallback     { param($Cfg) return Invoke-KeyRotatingProvider -Name 'gemini' -Cfg $Cfg }

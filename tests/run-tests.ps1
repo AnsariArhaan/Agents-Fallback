@@ -49,6 +49,34 @@ if ($env:OS -eq 'Windows_NT') {
 $sep = [IO.Path]::PathSeparator
 $env:PATH = "$BinDir$sep$($env:PATH)"
 
+# --- Fake Antigravity CLI (agy) ---------------------------------------------
+$env:AG_STATE = Join-Path $Work 'agstate'
+New-Item -ItemType Directory -Path $env:AG_STATE -Force | Out-Null
+New-Item -ItemType File -Path (Join-Path $env:AG_STATE 'signed_in') -Force | Out-Null
+$agySh = @'
+#!/usr/bin/env bash
+if [ "${1}" = "login" ]; then
+  if [ -f "$AG_STATE/signed_in" ]; then exit 0; fi
+  exit 1
+fi
+if [ "${1}" = "usage" ]; then echo "usage: 40%"; exit 0; fi
+if [ -f "$AG_STATE/fail" ]; then echo "Error: not signed in" >&2; exit 1; fi
+echo "agy-ok"
+'@
+$agyPs1 = @'
+if ($args[0] -eq 'login') { if (Test-Path (Join-Path $env:AG_STATE 'signed_in')) { exit 0 }; exit 1 }
+if ($args[0] -eq 'usage') { Write-Output 'usage: 40%'; exit 0 }
+if (Test-Path (Join-Path $env:AG_STATE 'fail')) { [Console]::Error.WriteLine('Error: not signed in'); exit 1 }
+Write-Output 'agy-ok'
+'@
+if ($env:OS -eq 'Windows_NT') {
+  Set-Content (Join-Path $BinDir 'agy-mock.ps1') $agyPs1
+  Set-Content (Join-Path $BinDir 'agy.cmd') "@echo off`r`npwsh -NoProfile -File `"%~dp0agy-mock.ps1`" %*"
+} else {
+  Set-Content (Join-Path $BinDir 'agy') $agySh
+  chmod +x (Join-Path $BinDir 'agy')
+}
+
 function New-Accounts([int]$n) {
   $root = Join-Path $Work 'acctroot'
   foreach ($i in 1..$n) { New-Item -ItemType Directory -Path (Join-Path $root "acct$i") -Force | Out-Null }
@@ -233,12 +261,12 @@ Test-Case 'chain: everything down -> exit 1 with per-provider errors' {
   Assert (($out | Out-String) -match 'codex' -and ($out | Out-String) -match 'gemini') 'both provider errors reported'
 }
 
-Test-Case 'jimmy: restored endpoint/model/token match the original, enabled, last in chain' {
+Test-Case 'jimmy: documented, off by default, no token shipped, last in chain' {
   $cfg = Get-FallbackConfig -ConfigPath (Join-Path $RepoRoot 'fallback.config.json')
-  Assert ($cfg.jimmy.enabled) 'enabled'
+  Assert (-not $cfg.jimmy.enabled) 'disabled by default'
   Assert ($cfg.jimmy.baseUrl -eq 'https://jimmy.aikit.club/v1') 'url'
   Assert ($cfg.jimmy.model -eq 'llama3.1-8B') 'model'
-  Assert ($cfg.jimmy.apiKey -eq 'tarun-fallback') 'token'
+  Assert ([string]::IsNullOrEmpty($cfg.jimmy.apiKey)) 'no token shipped'
   Assert ($cfg.providerOrder[-1] -eq 'jimmy') 'last in chain'
 }
 
@@ -249,6 +277,7 @@ Test-Case 'chain: codex down -> jimmy answers via Bearer header (mock server)' {
   $cfg = Get-Content (Join-Path $Work 'fallback.config.json') -Raw | ConvertFrom-Json
   $cfg.codex.accountsRoot = $root; $cfg.codex.accounts = @('acct1'); $cfg.codex.args = @()
   $cfg.providerOrder = @('codex','jimmy')
+  $cfg.jimmy.enabled = $true
   $cfg.jimmy.baseUrl = "http://127.0.0.1:$Port/v1"; $cfg.jimmy.apiKey = 'good'
   Set-Content (Join-Path $Work 'fallback.config.json') ($cfg | ConvertTo-Json -Depth 8)
   $out = & pwsh -NoProfile -File (Join-Path $Work 'agent-fallback.ps1') 'hello' 2>$null
@@ -361,6 +390,128 @@ Test-Case 'doctor nvidia/openrouter/jimmy: SKIP when disabled or no keys, jimmy 
   $o3 = (& pwsh -NoProfile -File (Join-Path $Work 'doctor.ps1') -Only jimmy 2>&1 | Out-String)
   Assert ($LASTEXITCODE -eq 0) "jimmy exit 0: $o3"
   Assert ($o3 -match '\[PASS\] jimmy') "jimmy pass: $o3"
+}
+
+# --- config: local override, keys, installer, ag, doctor modes -------------------
+Test-Case 'config: local overrides merge over the template, invalid local JSON throws' {
+  $d = Join-Path $Work 'merge-test'
+  New-Item -ItemType Directory -Path $d -Force | Out-Null
+  Copy-Item (Join-Path $Work 'fallback.config.json') (Join-Path $d 'fallback.config.json') -Force
+  $lp = Join-Path $d 'fallback.config.local.json'
+  Set-Content $lp '{"gemini":{"enabled":false},"codex":{"accounts":["acct1"]}}'
+  $cfg = Get-FallbackConfig -ConfigPath (Join-Path $d 'fallback.config.json')
+  Assert ($cfg.gemini.enabled -eq $false) 'nested override wins'
+  Assert ($cfg.gemini.model -eq 'gemini-3.5-flash-lite') 'sibling default kept'
+  Assert (@($cfg.codex.accounts).Count -eq 1) 'array replaced'
+  Assert ($cfg.providerOrder[0] -eq 'codex') 'order kept'
+  Set-Content $lp '{ broken'
+  $threw = $false
+  try { Get-FallbackConfig -ConfigPath (Join-Path $d 'fallback.config.json') | Out-Null } catch { $threw = $true }
+  Assert $threw 'invalid local JSON throws a readable error'
+  Remove-Item $d -Recurse -Force
+}
+
+Test-Case 'local settings: dotted path writes, siblings kept, no BOM, single-item array stays an array' {
+  $d = Join-Path $Work 'settings-test'
+  New-Item -ItemType Directory -Path $d -Force | Out-Null
+  $lp = Join-Path $d 'fallback.config.local.json'
+  Set-FallbackUserSetting -Path 'gemini.enabled' -Value $false -UserConfigPath $lp | Out-Null
+  Set-FallbackUserSetting -Path 'codex.accounts' -Value @('acct1') -UserConfigPath $lp | Out-Null
+  $doc = Get-Content $lp -Raw | ConvertFrom-Json
+  Assert ($doc.gemini.enabled -eq $false) 'value written'
+  Assert (@($doc.codex.accounts).Count -eq 1) 'one account kept'
+  $bytes = [IO.File]::ReadAllBytes($lp)
+  Assert ($bytes[0] -eq 123) "UTF-8 without BOM, first byte was $($bytes[0])"
+  Remove-Item $d -Recurse -Force
+}
+
+Test-Case 'keys: saved once, deduped, short keys refused, never written to the log' {
+  Remove-Item (Join-Path $Work 'gemini_keys.txt') -ErrorAction SilentlyContinue
+  $r1 = Add-FallbackKey -Provider 'gemini' -Key 'test-key-aaaaaaaa'
+  Assert ($r1.Added) 'first add'
+  $r2 = Add-FallbackKey -Provider 'gemini' -Key 'test-key-aaaaaaaa'
+  Assert (-not $r2.Added) 'second add deduped'
+  Assert ($r2.Count -eq 1) 'count stays 1'
+  $threw = $false
+  try { Add-FallbackKey -Provider 'gemini' -Key 'short' } catch { $threw = $true }
+  Assert $threw 'short key refused'
+  $content = Get-Content (Join-Path $Work 'gemini_keys.txt') -Raw
+  Assert ($content -notmatch 'short') 'refused key not written'
+  Assert ($content -match 'test-key-aaaaaaaa') 'good key written'
+}
+
+Test-Case 'ag: answers through the mock CLI, missing CLI is a clear error' {
+  $cfg = Get-Content (Join-Path $Work 'fallback.config.json') -Raw | ConvertFrom-Json
+  $cfg.ag.enabled = $true
+  Set-Content (Join-Path $Work 'fallback.config.json') ($cfg | ConvertTo-Json -Depth 8)
+  $out = & pwsh -NoProfile -File (Join-Path $Work 'ag-fallback.ps1') 'hello' 2>$null
+  Assert ($LASTEXITCODE -eq 0) "exit 0: $out"
+  Assert (($out | Out-String) -match 'agy-ok') "agy answered: $out"
+  $saved = $env:PATH
+  $env:PATH = (($saved -split [IO.Path]::PathSeparator | Where-Object { $_ -notlike "*$BinDir*" }) -join [IO.Path]::PathSeparator)
+  $out2 = (& pwsh -NoProfile -File (Join-Path $Work 'ag-fallback.ps1') 'hello' 2>&1 | Out-String)
+  $env:PATH = $saved
+  Assert ($out2 -match 'Antigravity CLI is not installed') "missing agy message: $out2"
+}
+
+Test-Case 'ag: signed-out session gives the agy login line' {
+  $marker = Join-Path $env:AG_STATE 'fail'
+  New-Item -ItemType File -Path $marker -Force | Out-Null
+  $out = (& pwsh -NoProfile -File (Join-Path $Work 'ag-fallback.ps1') 'hello' 2>&1 | Out-String)
+  Remove-Item $marker -Force -ErrorAction SilentlyContinue
+  Assert ($out -match 'agy login') "signed-out message: $out"
+}
+
+Test-Case 'installer: unattended run creates account folders and saves the count' {
+  $d = Join-Path $Work 'inst1'
+  New-Item -ItemType Directory -Path $d -Force | Out-Null
+  Copy-Item (Join-Path $RepoRoot 'lib') $d -Recurse
+  Copy-Item (Join-Path $RepoRoot '*.ps1') $d
+  Copy-Item (Join-Path $RepoRoot 'fallback.config.json') $d
+  $acctRoot = Join-Path $d 'acctroot'
+  Set-Content (Join-Path $d 'fallback.config.local.json') ('{"codex":{"accountsRoot":"' + $acctRoot + '","accounts":["acct1"]}}')
+  $out = (& pwsh -NoProfile -File (Join-Path $d 'install.ps1') -Yes -Accounts 2 -SkipAg -SkipKeys -SkipDoctor 2>&1 | Out-String)
+  Assert (Test-Path (Join-Path $acctRoot 'acct1')) 'acct1 folder created'
+  Assert (Test-Path (Join-Path $acctRoot 'acct2')) 'acct2 folder created'
+  $local = Get-Content (Join-Path $d 'fallback.config.local.json') -Raw | ConvertFrom-Json
+  Assert (@($local.codex.accounts).Count -eq 2) 'two accounts saved'
+  Assert ($local.codex.accountsRoot -eq $acctRoot) 'existing accountsRoot kept'
+  Remove-Item $d -Recurse -Force
+}
+
+Test-Case 'installer: KeysFile saves keys, turns providers on, never prints a key' {
+  $d = Join-Path $Work 'inst2'
+  New-Item -ItemType Directory -Path $d -Force | Out-Null
+  Copy-Item (Join-Path $RepoRoot 'lib') $d -Recurse
+  Copy-Item (Join-Path $RepoRoot '*.ps1') $d
+  Copy-Item (Join-Path $RepoRoot 'fallback.config.json') $d
+  Set-Content (Join-Path $d 'fallback.config.local.json') ('{"codex":{"accountsRoot":"' + (Join-Path $d 'acctroot') + '","accounts":["acct1"]}}')
+  $kf = Join-Path $d 'keys.txt'
+  $tab = [char]9
+  $nl = [Environment]::NewLine
+  Set-Content $kf ("gemini" + $tab + "key-gemini-111111" + $nl + "nvidia" + $tab + "key-nvidia-222222")
+  $out = (& pwsh -NoProfile -File (Join-Path $d 'install.ps1') -Yes -Accounts 1 -SkipAg -SkipDoctor -NoVerifyKeys -KeysFile $kf 2>&1 | Out-String)
+  $local = Get-Content (Join-Path $d 'fallback.config.local.json') -Raw | ConvertFrom-Json
+  Assert ($local.gemini.enabled -eq $true) 'gemini turned on'
+  Assert ($local.nvidia.enabled -eq $true) 'nvidia turned on'
+  Assert ((Get-Content (Join-Path $d 'gemini_keys.txt') -Raw) -match 'key-gemini-111111') 'gemini key stored'
+  Assert ($out -notmatch 'key-gemini-111111') 'key never printed'
+  Remove-Item $d -Recurse -Force
+}
+
+Test-Case 'doctor: -Json summary, -Lenient exit 0, default exit 1' {
+  Reset-State
+  $root = New-Accounts 2
+  New-Item -ItemType File -Path (Join-Path $root 'acct2/fail_limit') -Force | Out-Null
+  Set-TestConfig @{ codex = @{ enabled=$true; accountsRoot=$root; accounts=@('acct1','acct2'); args=@(); workDir=(Join-Path $Work 'neutral-dir') } }
+  $raw = (& pwsh -NoProfile -File (Join-Path $Work 'doctor.ps1') -Only codex -Json 2>$null | Out-String)
+  $j = $raw | ConvertFrom-Json
+  Assert ($j.passed -eq 1 -and $j.failed -eq 1) "counts: $raw"
+  Assert (@($j.results).Count -eq 2) 'two results'
+  & pwsh -NoProfile -File (Join-Path $Work 'doctor.ps1') -Only codex -Lenient *> $null
+  Assert ($LASTEXITCODE -eq 0) 'lenient exits 0 with a failure'
+  & pwsh -NoProfile -File (Join-Path $Work 'doctor.ps1') -Only codex *> $null
+  Assert ($LASTEXITCODE -eq 1) 'default still exits 1'
 }
 
 # --- Syntax check every shipped script ------------------------------------------
