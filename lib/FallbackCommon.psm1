@@ -6,13 +6,113 @@ function Get-FallbackRoot {
   return (Split-Path -Parent $PSScriptRoot)
 }
 
-function Get-FallbackConfig {
+function Get-FallbackUserConfigPath {
+  # Per-machine settings live next to the config they override and stay git-ignored,
+  # so a git pull never touches them.
   param([string]$ConfigPath)
+  if (-not $ConfigPath) { $ConfigPath = Join-Path (Get-FallbackRoot) 'fallback.config.json' }
+  return (Join-Path (Split-Path -Parent $ConfigPath) 'fallback.config.local.json')
+}
+
+function Merge-FallbackConfig {
+  # Deep merge: nested objects merge key by key, everything else (arrays included)
+  # is replaced by the override. Mutates and returns the base object.
+  param($Base, $Override)
+  if ($null -eq $Override -or $null -eq $Base) { return $Base }
+  foreach ($prop in $Override.PSObject.Properties) {
+    $val = $prop.Value
+    if ($null -eq $val) { continue }
+    $existing = $Base.PSObject.Properties[$prop.Name]
+    if ($existing -and ($existing.Value -is [System.Management.Automation.PSCustomObject]) -and ($val -is [System.Management.Automation.PSCustomObject])) {
+      Merge-FallbackConfig -Base $existing.Value -Override $val | Out-Null
+    } else {
+      $Base | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $val -Force
+    }
+  }
+  return $Base
+}
+
+function Get-FallbackConfig {
+  # Repo defaults (tracked, a template) merged with this machine's local overrides.
+  param([string]$ConfigPath, [string]$UserConfigPath)
   $root = Get-FallbackRoot
   if (-not $ConfigPath) { $ConfigPath = Join-Path $root 'fallback.config.json' }
   if (-not (Test-Path $ConfigPath)) { throw "Config file not found: $ConfigPath. Run install.ps1 first." }
   $cfg = Get-Content $ConfigPath -Raw | ConvertFrom-Json
+  if (-not $UserConfigPath) { $UserConfigPath = Get-FallbackUserConfigPath -ConfigPath $ConfigPath }
+  if (Test-Path $UserConfigPath) {
+    $raw = Get-Content $UserConfigPath -Raw
+    if ($raw -and $raw.Trim()) {
+      try { $user = $raw | ConvertFrom-Json }
+      catch { throw "Your local config is not valid JSON: $UserConfigPath. Fix or delete it, then retry. ($($_.Exception.Message))" }
+      if ($user) { $cfg = Merge-FallbackConfig -Base $cfg -Override $user }
+    }
+  }
   return $cfg
+}
+
+function Write-FallbackJson {
+  # UTF-8 without a BOM, written through a temp file, so a crash cannot leave a
+  # half-written config behind.
+  param($Object, [string]$Path)
+  $json = $Object | ConvertTo-Json -Depth 12
+  $dir = Split-Path -Parent $Path
+  if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+  $tmp = "$Path.tmp"
+  $utf8 = New-Object System.Text.UTF8Encoding($false)
+  [IO.File]::WriteAllText($tmp, $json + [Environment]::NewLine, $utf8)
+  Move-Item -LiteralPath $tmp -Destination $Path -Force
+}
+
+function Set-FallbackUserSetting {
+  # Sets one dotted path ('gemini.enabled', 'codex.accounts') in the local config
+  # and leaves every other key alone.
+  param([string]$Path, $Value, [string]$UserConfigPath)
+  if (-not $Path) { throw 'Set-FallbackUserSetting needs a path like gemini.enabled.' }
+  if (-not $UserConfigPath) { $UserConfigPath = Get-FallbackUserConfigPath }
+  $doc = $null
+  if (Test-Path $UserConfigPath) {
+    $raw = Get-Content $UserConfigPath -Raw
+    if ($raw -and $raw.Trim()) {
+      try { $doc = $raw | ConvertFrom-Json }
+      catch { throw "Your local config is not valid JSON: $UserConfigPath. Fix or delete it, then retry." }
+    }
+  }
+  if (-not $doc) { $doc = New-Object System.Management.Automation.PSObject }
+  $parts = @($Path.Split('.'))
+  $node = $doc
+  for ($i = 0; $i -lt ($parts.Count - 1); $i++) {
+    $existing = $node.PSObject.Properties[$parts[$i]]
+    if (-not $existing -or -not ($existing.Value -is [System.Management.Automation.PSCustomObject])) {
+      $node | Add-Member -NotePropertyName $parts[$i] -NotePropertyValue (New-Object System.Management.Automation.PSObject) -Force
+    }
+    $node = $node.PSObject.Properties[$parts[$i]].Value
+  }
+  $node | Add-Member -NotePropertyName $parts[$parts.Count - 1] -NotePropertyValue $Value -Force
+  Write-FallbackJson -Object $doc -Path $UserConfigPath
+  return $UserConfigPath
+}
+
+function Add-FallbackKey {
+  # Appends one API key to its provider's key file (deduped) and returns where it
+  # went. The key is never echoed, logged, or written anywhere else.
+  param([string]$Provider, [string]$Key, [string]$ConfigPath)
+  if (-not $Provider) { throw 'Add-FallbackKey needs a provider name.' }
+  $Key = "$Key".Trim()
+  if (-not $Key) { throw 'That key is empty.' }
+  if ($Key.Length -lt 8) { throw 'That key looks too short. Copy the whole key.' }
+  $cfg = Get-FallbackConfig -ConfigPath $ConfigPath
+  $p = $cfg.$Provider
+  if (-not $p -or -not $p.keysFile) { throw "Unknown provider: $Provider" }
+  $path = Join-Path (Get-FallbackRoot) $p.keysFile
+  $existing = @(Read-KeyFile $path)
+  if ($existing -contains $Key) { return @{ Path = $path; Added = $false; Count = $existing.Count } }
+  $utf8 = New-Object System.Text.UTF8Encoding($false)
+  if (-not (Test-Path $path)) {
+    [IO.File]::WriteAllText($path, "# One API key per line. Only used when '$Provider' is enabled in fallback.config.local.json." + [Environment]::NewLine, $utf8)
+  }
+  [IO.File]::AppendAllText($path, $Key + [Environment]::NewLine, $utf8)
+  return @{ Path = $path; Added = $true; Count = ($existing.Count + 1) }
 }
 
 function Resolve-FallbackPath {
