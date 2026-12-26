@@ -249,6 +249,12 @@ function Get-FriendlyError {
   if ($Provider -eq 'codex' -and $t -match 'not recognized|CommandNotFound|command not found|cannot find the file|No such file or directory') {
     return 'codex CLI not found. Install it with: npm i -g @openai/codex (then open a new PowerShell window).'
   }
+  if ($Provider -eq 'ag' -and $t -match 'not recognized|CommandNotFound|command not found|cannot find the file|No such file or directory') {
+    return 'Antigravity CLI not found. Install it with: irm https://antigravity.google/cli/install.ps1 | iex (then open a new PowerShell window).'
+  }
+  if ($Provider -eq 'ag' -and $t -match 'not signed in|sign in|login|log in|unauthorized|authentication|auth') {
+    return 'not signed in to Antigravity CLI. Run: agy login (it opens a browser), then retry.'
+  }
   $isAuth = ($StatusCode -in @(401, 403)) -or ($t -match 'invalid api key|API_KEY_INVALID|PERMISSION_DENIED|unauthorized|authentication|invalid_grant|token expired|refresh token|not logged in|log ?in|sign in|auth\.json')
   $isRate = ($StatusCode -eq 429) -or ($t -match 'rate limit|too many requests|usage limit|limit reached|quota|RESOURCE_EXHAUSTED|billing|insufficient|credit')
   if ($isRate -and -not $isAuth) {
