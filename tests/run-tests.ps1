@@ -233,12 +233,12 @@ Test-Case 'chain: everything down -> exit 1 with per-provider errors' {
   Assert (($out | Out-String) -match 'codex' -and ($out | Out-String) -match 'gemini') 'both provider errors reported'
 }
 
-Test-Case 'jimmy: restored endpoint/model/token match the original, enabled, last in chain' {
+Test-Case 'jimmy: documented, off by default, no token shipped, last in chain' {
   $cfg = Get-FallbackConfig -ConfigPath (Join-Path $RepoRoot 'fallback.config.json')
-  Assert ($cfg.jimmy.enabled) 'enabled'
+  Assert (-not $cfg.jimmy.enabled) 'disabled by default'
   Assert ($cfg.jimmy.baseUrl -eq 'https://jimmy.aikit.club/v1') 'url'
   Assert ($cfg.jimmy.model -eq 'llama3.1-8B') 'model'
-  Assert ($cfg.jimmy.apiKey -eq 'tarun-fallback') 'token'
+  Assert ([string]::IsNullOrEmpty($cfg.jimmy.apiKey)) 'no token shipped'
   Assert ($cfg.providerOrder[-1] -eq 'jimmy') 'last in chain'
 }
 
