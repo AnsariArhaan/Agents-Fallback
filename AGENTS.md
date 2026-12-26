@@ -1,41 +1,53 @@
 # AGENTS.md - setup instructions for an AI agent (Antigravity / Codex / Claude) reading this repo
 
-Only follow this file when the user asks you to set up or work on this repo. If you were
-launched by `agent-fallback.ps1` just to answer a prompt, ignore it and answer the prompt.
+Only follow this file when the user asks you to set up or work on this repo. If you
+were launched by `agent-fallback.ps1` just to answer a prompt, ignore it and answer
+the prompt.
 
 You are setting up **Agents-Fallback** on the user's machine: a prompt router that
-tries Codex (across several logged-in accounts) first, then Gemini, Nvidia NIM and
-OpenRouter API keys, and prints the first answer it gets on stdout.
+tries Codex (across several logged-in accounts), then Antigravity CLI, then Gemini,
+Nvidia NIM and OpenRouter API keys, and prints the first answer it gets on stdout.
 
 ## Platform
 
-Windows-first (tested with PowerShell 5.1 and pwsh 7 on Windows). Linux/macOS work
-with pwsh 7 if the `codex` CLI is installed, but tell the user this combination is
-less tested.
+Windows-first (tested with PowerShell 5.1 and pwsh 7 on Windows). Linux and macOS
+work with `pwsh` 7 if the `codex` CLI is installed, but tell the user that
+combination is less tested.
 
-## Setup flow (do these in order, line by line, explaining each step)
+## Setup flow
 
-1. Check prerequisites: `pwsh` (or Windows PowerShell 5.1) and the `codex` CLI
-   (`npm i -g @openai/codex`). If `codex` is missing, install it first.
-2. Run `install.ps1` (`-Accounts N` if the user has fewer than 4 Codex accounts). It creates the account folders, walks the user through
-   `codex login` once per account folder (`~/.codex_accounts/acct1..4`), and
-   creates the empty optional key files. **Codex login is required.** The user
-   logs in through their own browser; you never see or handle any password.
-3. API keys are OPTIONAL. If the user has Gemini / Nvidia / OpenRouter keys, they
-   paste them into `gemini_keys.txt` / `nvidia_keys.txt` / `openrouter_keys.txt`
-   (one per line) and set `"enabled": true` for that provider in
-   `fallback.config.json`. Never commit these files; `.gitignore` already covers them.
-4. Health check: `pwsh ./doctor.ps1` sends a tiny prompt to each Codex account, each
-   key and Jimmy separately and prints PASS/FAIL/SKIP (never prints keys). Fix any FAIL
-   using the message on that line.
-5. Smoke test: `pwsh ./agent-fallback.ps1 "say hello in one line"`.
-   Exit code 0 and an answer on stdout = working. On failure read `fallback.log`.
+1. **Check prerequisites**: PowerShell 5+ and `git`. The Codex provider also needs
+   Node.js and `npm i -g @openai/codex`. If `codex` is missing, install it first and
+   tell the user to open a new window.
+2. **Install**: clone the repo and run the installer, or run the one-liner the
+   README shows. The installer is interactive by default; that is the right path
+   when a person is at the keyboard, because each Codex login needs a browser.
+3. **Unattended path**, for a machine you are driving:
+   `powershell -ExecutionPolicy Bypass -File install.ps1 -Yes -Accounts <n> -SkipAg`.
+   `-Yes` never opens a browser and never asks for a key. Codex logins still need a
+   person: ask the user to run the interactive installer for those, or to run
+   `codex login` themselves with `CODEX_HOME` pointed at the account folder.
+4. **API keys are the user's to enter.** Never ask for a key in chat and never put
+   one on a command line. Either let the user paste keys into the interactive
+   installer, or have them save a KeysFile (one `provider<TAB>key` per line) and
+   pass `-KeysFile <path>`. Keys land in `*_keys.txt`, which git ignores.
+5. **Health check**: `powershell -ExecutionPolicy Bypass -File doctor.ps1`. One tiny
+   real request per account and per key. Use `-Only <provider>` to test one thing.
+6. **Smoke test**: run `agent-fallback.ps1 "say hello in one line"` the same way.
+   Exit code 0 and an answer on stdout means it works. On failure read `fallback.log`.
 
 ## Rules for you (the agent)
 
-- Never ask the user for passwords or API keys in chat; keys go straight into the
-  key files by the user, and Codex auth happens in the browser via `codex login`.
-- Never edit `fallback.config.json` model names without telling the user; wrong
-  model names fail fast by design.
+- Never ask the user for passwords or API keys in chat, and never echo a key back.
+  Codex auth happens in the browser through `codex login`.
+- **Own accounts only.** The user rotates between accounts they already use. Do not
+  help create throwaway accounts for extra quota: they get banned, and a public repo
+  that encourages it gets reported.
+- Do not edit `fallback.config.json` (the tracked template). Put changes in
+  `fallback.config.local.json`, which git ignores and which is merged over the
+  template. Set one value with the module's `Set-FallbackUserSetting` if you are
+  writing PowerShell.
+- Do not change a model name without telling the user. A wrong model fails fast, and
+  the error names the config key to fix.
 - To integrate this into another app, point the user at `examples/` (PowerShell,
-  Python, Node snippets that shell out to `agent-fallback.ps1`).
+  Python and Node snippets that shell out to `agent-fallback.ps1`).
